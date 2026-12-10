@@ -27,6 +27,28 @@ const FAILED_CONCLUSIONS = new Set([
 
 const NEUTRAL_CONCLUSIONS = new Set(["SUCCESS", "NEUTRAL", "SKIPPED", "CANCELLED", "STALE"])
 
+function isPendingEntry(row: Record<string, any>): boolean {
+  return row.__typename === "StatusContext"
+    ? row.state === "PENDING" || row.state === "EXPECTED"
+    : row.status !== "COMPLETED"
+}
+
+function entryTime(row: Record<string, any>): number {
+  const at = Date.parse(row.completedAt ?? row.startedAt ?? row.createdAt ?? "")
+  if (!Number.isNaN(at)) return at
+  // A queued run has no timestamps yet, but it is the run that replaced the
+  // finished one, so rank it newest instead of letting the old result win.
+  return isPendingEntry(row) ? Number.POSITIVE_INFINITY : 0
+}
+
+function outranks(row: Record<string, any>, previous: Record<string, any>): boolean {
+  const at = entryTime(row)
+  const previousAt = entryTime(previous)
+  if (at !== previousAt) return at > previousAt
+  // Same timestamp: a run that is still going must not lose to a finished one.
+  return isPendingEntry(row) || !isPendingEntry(previous)
+}
+
 export function rollupState(entries: unknown): CiState {
   if (!Array.isArray(entries) || entries.length === 0) return "none"
 
@@ -40,12 +62,8 @@ export function rollupState(entries: unknown): CiState {
       row.__typename === "StatusContext"
         ? `context:${row.context ?? ""}`
         : `check:${row.workflowName ?? ""}/${row.name ?? ""}`
-    const at = Date.parse(row.completedAt ?? row.startedAt ?? "") || 0
     const previous = latest.get(key)
-    const previousAt = previous
-      ? Date.parse(previous.completedAt ?? previous.startedAt ?? "") || 0
-      : -1
-    if (at >= previousAt) latest.set(key, row)
+    if (!previous || outranks(row, previous)) latest.set(key, row)
   }
 
   let pending = false
